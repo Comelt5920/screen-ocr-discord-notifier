@@ -81,12 +81,13 @@ class FruitNotiApp(tk.Tk):
             "tesseract_path": r"C:\Program Files\Tesseract-OCR\tesseract.exe",
             "webhook_url": "",
             "scan_region": [0, 0, 500, 200],
-            "target_text": "has spawned",
+            "target_texts": ["has spawned"],
             "interval": 2.0,
             "cooldown": 60,
             "always_on_top": False,
             "custom_message": "<@[uridhere]>"
         }
+        self.target_entries = [] # To keep track of dynamically added text entries
         self.load_config()
         
         # Determine Tesseract path
@@ -99,6 +100,11 @@ class FruitNotiApp(tk.Tk):
                 print(f"Using bundled Tesseract: {bundled_tess}")
         
         self.create_widgets()
+        
+        # Populate target rows after widgets are created
+        for t in self.config.get("target_texts", ["has spawned"]):
+            self.add_target_row(t)
+            
         pytesseract.pytesseract.tesseract_cmd = self.config["tesseract_path"]
 
     def create_widgets(self):
@@ -152,11 +158,14 @@ class FruitNotiApp(tk.Tk):
         self.webhook_entry.insert(0, self.config["webhook_url"])
         self.webhook_entry.pack(fill="x", pady=(0, 10))
         
-        # Target Text
-        ttk.Label(main_frame, text="Target Text to Find:").pack(anchor="w")
-        self.target_entry = ttk.Entry(main_frame, width=60)
-        self.target_entry.insert(0, self.config["target_text"])
-        self.target_entry.pack(fill="x", pady=(0, 10))
+        # Target Texts
+        ttk.Label(main_frame, text="Target Texts to Find:").pack(anchor="w")
+        self.targets_container = ttk.Frame(main_frame)
+        self.targets_container.pack(fill="x")
+        
+        # We will populate target rows in load_config or manually
+        
+        ttk.Button(main_frame, text="+ Add Text", command=lambda: self.add_target_row("")).pack(anchor="w", pady=(0, 10))
 
         # Custom Message
         ttk.Label(main_frame, text="Discord Message Text:").pack(anchor="w")
@@ -208,6 +217,33 @@ class FruitNotiApp(tk.Tk):
         self.btn_toggle = ttk.Button(main_frame, text="▶ START SCANNER", command=self.toggle_scanner, style="Start.TButton")
         self.btn_toggle.pack(fill="x", pady=(10, 0))
 
+    def add_target_row(self, text=""):
+        row = ttk.Frame(self.targets_container)
+        row.pack(fill="x", pady=2)
+        
+        entry = ttk.Entry(row)
+        entry.insert(0, text)
+        entry.pack(side="left", fill="x", expand=True, padx=(0, 5))
+        
+        remove_btn = ttk.Button(row, text="-", width=3, command=lambda r=row, e=entry: self.remove_target_row(r, e))
+        remove_btn.pack(side="right")
+        
+        self.target_entries.append(entry)
+        # Update scrollregion
+        self.scrollable_frame.update_idletasks()
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
+    def remove_target_row(self, row_frame, entry_widget):
+        if len(self.target_entries) <= 1:
+            messagebox.showwarning("Warning", "At least one target text is required.")
+            return
+        
+        self.target_entries.remove(entry_widget)
+        row_frame.destroy()
+        # Update scrollregion
+        self.scrollable_frame.update_idletasks()
+        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+
     def _on_canvas_configure(self, event):
         # Resize the item in the canvas to match the canvas width
         self.canvas.itemconfig(self.canvas_window, width=event.width)
@@ -241,19 +277,40 @@ class FruitNotiApp(tk.Tk):
         if os.path.exists(CONFIG_FILE):
             try:
                 with open(CONFIG_FILE, "r") as f:
-                    self.config.update(json.load(f))
+                    data = json.load(f)
+                    
+                    # Migration: convert single target_text to target_texts
+                    if "target_text" in data and "target_texts" not in data:
+                        data["target_texts"] = [data["target_text"]]
+                    
+                    self.config.update(data)
             except Exception as e:
                 self.log(f"[!] Error loading config: {e}")
         
         # Apply loaded settings
         self.always_on_top_var.set(self.config.get("always_on_top", False))
         self.update_topmost()
+        
+        # Populate target rows (wait until UI exists if called from __init__)
+        if hasattr(self, 'targets_container'):
+            for t in self.config.get("target_texts", ["has spawned"]):
+                self.add_target_row(t)
+        else:
+            # If called before create_widgets, we'll populate them in FruitNotiApp.create_widgets or similar.
+            # Actually, standard flow: __init__ calls load_config, then create_widgets.
+            # So let's handle it after create_widgets is called.
+            pass
 
     def save_config(self):
         try:
             self.config["tesseract_path"] = self.tess_entry.get()
             self.config["webhook_url"] = self.webhook_entry.get()
-            self.config["target_text"] = self.target_entry.get()
+            
+            # Gather target texts, ignoring empty ones
+            self.config["target_texts"] = [e.get() for e in self.target_entries if e.get().strip()]
+            if not self.config["target_texts"]:
+                self.config["target_texts"] = ["has spawned"] # Default if all empty
+                
             self.config["custom_message"] = self.message_entry.get()
             self.config["interval"] = float(self.interval_entry.get())
             self.config["cooldown"] = int(self.cooldown_entry.get())
@@ -264,7 +321,11 @@ class FruitNotiApp(tk.Tk):
                 messagebox.showwarning("Warning", f"Tesseract not found at: {self.config['tesseract_path']}")
             
             with open(CONFIG_FILE, "w") as f:
-                json.dump(self.config, f, indent=4)
+                # Remove deprecated single target_text from file if it exists
+                save_data = self.config.copy()
+                if "target_text" in save_data:
+                    del save_data["target_text"]
+                json.dump(save_data, f, indent=4)
             
             pytesseract.pytesseract.tesseract_cmd = self.config["tesseract_path"]
             self.log("Config saved successfully.")
@@ -310,13 +371,18 @@ class FruitNotiApp(tk.Tk):
                     time.sleep(self.config["interval"])
                     continue
                 
-                target = self.config["target_text"].lower()
-                if target in extracted:
-                    self.log(f"MATCH FOUND: '{target}'")
+                found_matches = []
+                for target in self.config["target_texts"]:
+                    if target.lower() in extracted:
+                        found_matches.append(target)
+                
+                if found_matches:
+                    detected_str = ", ".join(found_matches)
+                    self.log(f"MATCHES FOUND: '{detected_str}'")
                     
                     elapsed = time.time() - self.last_notification_time
                     if elapsed >= self.config["cooldown"]:
-                        self.send_to_discord(screenshot, target)
+                        self.send_to_discord(screenshot, detected_str)
                         self.last_notification_time = time.time()
                     else:
                         remaining = int(self.config["cooldown"] - elapsed)
@@ -369,13 +435,15 @@ class FruitNotiApp(tk.Tk):
             try:
                 self.save_config()
                 
-                # Validation checks
+                # Gather target texts before validation
+                self.config["target_texts"] = [e.get() for e in self.target_entries if e.get().strip()]
+                
                 if not self.config["webhook_url"]:
                     messagebox.showerror("Error", "Please provide a Discord Webhook URL.")
                     return
                 
-                if not self.config["target_text"]:
-                    messagebox.showerror("Error", "Please provide Target Text to find.")
+                if not self.config["target_texts"]:
+                    messagebox.showerror("Error", "Please provide at least one Target Text to find.")
                     return
                 
                 if self.config["interval"] <= 0 or self.config["cooldown"] < 0:
